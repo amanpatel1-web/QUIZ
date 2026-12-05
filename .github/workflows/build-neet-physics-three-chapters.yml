@@ -1,0 +1,141 @@
+name: Build NEET Physics Three-Chapter Extraction Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/neet-physics-three-chapter-pipeline
+    paths:
+      - ".github/workflows/build-neet-physics-three-chapters.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-extraction-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout source PDFs
+        uses: actions/checkout@v4
+
+      - name: Install PDF and OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr
+          python -m pip install --upgrade pip
+          python -m pip install pymupdf pillow pytesseract
+
+      - name: Extract chapter text, OCR, page references, and embedded images
+        run: |
+          python - <<'PY'
+          import fitz, json, re, zipfile, hashlib
+          from pathlib import Path
+          from PIL import Image
+          import pytesseract
+
+          sources = {
+            "work-energy-power": Path("Quiz/Class 11/Physics/Chapter 5 - Work, Energy and Power/NEET/NEET Work, Energy and Power Previous Year Questions with Answer Key.pdf"),
+            "gravitation": Path("Quiz/Class 11/Physics/Chapter 7 - Gravitation/NEET/NEET Gravitation Previous Year Questions with Answer Key.pdf"),
+            "properties-of-matter-review": Path("Quiz/Class 11/Physics/Review Needed - Properties of Matter (multi-chapter)/NEET/NEET Properties of Matter Previous Year Questions with Answer Key.pdf"),
+          }
+          out = Path("neet-physics-three-chapter-extraction")
+          manifest = {"scope": list(sources), "chapters": [], "important_policy": {
+            "mode": "extraction-only",
+            "printed_answer_key": "UNVERIFIED",
+            "answer_solving": False,
+            "quiz_scoring": False,
+            "question_segmentation": "candidate boundaries only; manual source-page verification required",
+            "diagrams": "embedded PDF images exported as separate assets; page renders are review references, not question images"
+          }}
+
+          for slug, pdf in sources.items():
+            if not pdf.is_file():
+              raise FileNotFoundError(f"Required source PDF missing: {pdf}")
+            doc = fitz.open(pdf)
+            base = out / slug
+            (base / "pages").mkdir(parents=True, exist_ok=True)
+            (base / "embedded-images").mkdir(parents=True, exist_ok=True)
+            native_pages, ocr_pages, chosen_pages, stats = [], [], [], []
+            for idx, page in enumerate(doc):
+              native = page.get_text("text", sort=True).strip()
+              pix = page.get_pixmap(matrix=fitz.Matrix(2.4, 2.4), alpha=False)
+              image = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+              ocr = pytesseract.image_to_string(image, config="--psm 6").strip()
+              chosen = native if len(native) >= len(ocr) else ocr
+              native_pages.append(native)
+              ocr_pages.append(ocr)
+              chosen_pages.append(chosen)
+              review = image.copy()
+              review.thumbnail((1800, 2400))
+              review.save(base / "pages" / f"page-{idx+1:03d}.jpg", "JPEG", quality=84, optimize=True)
+              stats.append({
+                "page": idx+1, "native_chars": len(native), "ocr_chars": len(ocr),
+                "chosen_source": "native" if len(native) >= len(ocr) else "ocr",
+                "question_number_candidates": re.findall(r"(?<!\\d)(?:Q(?:uestion)?\\s*)?(\\d{1,3})[.)]", chosen, re.I)
+              })
+              for image_no, item in enumerate(page.get_images(full=True), start=1):
+                xref = item[0]
+                extracted = doc.extract_image(xref)
+                if not extracted or not extracted.get("image"):
+                  continue
+                ext = extracted.get("ext", "bin")
+                dest = base / "embedded-images" / f"page-{idx+1:03d}-image-{image_no:02d}.{ext}"
+                dest.write_bytes(extracted["image"])
+
+            def write_pages(name, pages):
+              text = [f"SOURCE PDF: {pdf.as_posix()}", f"PAGES: {len(doc)}", "ANSWER KEY STATUS: UNVERIFIED", ""]
+              for n, value in enumerate(pages, start=1):
+                text.extend([f"===== PAGE {n} =====", value, ""])
+              (base / name).write_text("\\n".join(text), encoding="utf-8")
+
+            write_pages("native-text.txt", native_pages)
+            write_pages("ocr-text.txt", ocr_pages)
+            write_pages("working-text.txt", chosen_pages)
+
+            # Candidate segmentation preserves page-local source text. It is deliberately
+            # marked unverified and never treated as a final question bank.
+            candidates = []
+            for page_no, value in enumerate(chosen_pages, start=1):
+              matches = list(re.finditer(r"(?m)^\\s*(?:Q(?:uestion)?\\s*)?(\\d{1,3})[.)]\\s+", value, re.I))
+              for j, match in enumerate(matches):
+                end = matches[j+1].start() if j+1 < len(matches) else len(value)
+                candidates.append({
+                  "page": page_no, "printed_number_candidate": match.group(1),
+                  "text": value[match.start():end].strip(),
+                  "status": "UNVERIFIED_CANDIDATE",
+                  "note": "Check against original page; numbering may restart or OCR may misread labels."
+                })
+            (base / "question-candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
+            chapter = {
+              "id": slug, "source_pdf": pdf.as_posix(), "pages": len(doc),
+              "sha256": hashlib.sha256(pdf.read_bytes()).hexdigest(),
+              "embedded_image_count": len(list((base / "embedded-images").glob("*"))),
+              "question_candidate_count": len(candidates), "page_stats": stats,
+              "review_status": "NOT_YET_HUMAN_VERIFIED"
+            }
+            manifest["chapters"].append(chapter)
+            print(f"{slug}: {len(doc)} pages; {len(candidates)} candidate boundaries")
+
+          (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+          (out / "README.txt").write_text(
+            "NEET Physics extraction package\\n\\n"
+            "This is an extraction/review package, not a finished verified question bank.\\n"
+            "Use working-text.txt alongside native-text.txt, ocr-text.txt and the original page images.\\n"
+            "Question candidates are heuristic boundaries only. Do not publish as final until every question, option, formula, unit, symbol and diagram is checked against the source PDF.\\n"
+            "Printed keys must remain UNVERIFIED. No answers are solved or validated.\\n"
+            "Embedded images are separate assets; page renders are review references only.\\n",
+            encoding="utf-8")
+          with zipfile.ZipFile("neet-physics-three-chapter-extraction.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            for file in out.rglob("*"):
+              if file.is_file():
+                z.write(file, file.relative_to(out.parent))
+          PY
+
+      - name: Upload three-chapter extraction package
+        uses: actions/upload-artifact@v4
+        with:
+          name: neet-physics-three-chapter-extraction
+          path: neet-physics-three-chapter-extraction.zip
+          if-no-files-found: error
+          retention-days: 30
