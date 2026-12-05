@@ -72,7 +72,7 @@ jobs:
               stats.append({
                 "page": idx+1, "native_chars": len(native), "ocr_chars": len(ocr),
                 "chosen_source": "native" if len(native) >= len(ocr) else "ocr",
-                "question_number_candidates": re.findall(r"(?<!\\d)(?:Q(?:uestion)?\\s*)?(\\d{1,3})[.)]", chosen, re.I)
+            "question_number_candidates": re.findall(r"(?<!\d)(?:Q(?:uestion)?\s*)?(\d{1,3})[.)]", chosen, re.I)
               })
               for image_no, item in enumerate(page.get_images(full=True), start=1):
                 xref = item[0]
@@ -87,7 +87,7 @@ jobs:
               text = [f"SOURCE PDF: {pdf.as_posix()}", f"PAGES: {len(doc)}", "ANSWER KEY STATUS: UNVERIFIED", ""]
               for n, value in enumerate(pages, start=1):
                 text.extend([f"===== PAGE {n} =====", value, ""])
-              (base / name).write_text("\\n".join(text), encoding="utf-8")
+              (base / name).write_text("\n".join(text), encoding="utf-8")
 
             write_pages("native-text.txt", native_pages)
             write_pages("ocr-text.txt", ocr_pages)
@@ -97,7 +97,7 @@ jobs:
             # marked unverified and never treated as a final question bank.
             candidates = []
             for page_no, value in enumerate(chosen_pages, start=1):
-              matches = list(re.finditer(r"(?m)^\\s*(?:Q(?:uestion)?\\s*)?(\\d{1,3})[.)]\\s+", value, re.I))
+              matches = list(re.finditer(r"(?m)^\s*(?:Q(?:uestion)?\s*)?(\d{1,3})[.)]\s+", value, re.I))
               for j, match in enumerate(matches):
                 end = matches[j+1].start() if j+1 < len(matches) else len(value)
                 candidates.append({
@@ -119,12 +119,12 @@ jobs:
 
           (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
           (out / "README.txt").write_text(
-            "NEET Physics extraction package\\n\\n"
+            "NEET Physics extraction package\n\n"
             "This is an extraction/review package, not a finished verified question bank.\\n"
             "Use working-text.txt alongside native-text.txt, ocr-text.txt and the original page images.\\n"
             "Question candidates are heuristic boundaries only. Do not publish as final until every question, option, formula, unit, symbol and diagram is checked against the source PDF.\\n"
-            "Printed keys must remain UNVERIFIED. No answers are solved or validated.\\n"
-            "Embedded images are separate assets; page renders are review references only.\\n",
+            "Printed keys must remain UNVERIFIED. No answers are solved or validated.\n"
+            "Embedded images are separate assets; page renders are review references only.\n",
             encoding="utf-8")
           with zipfile.ZipFile("neet-physics-three-chapter-extraction.zip", "w", zipfile.ZIP_DEFLATED) as z:
             for file in out.rglob("*"):
